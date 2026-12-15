@@ -63,15 +63,46 @@ def _features_keyboard(uid: int):
     return ikb(rows)
 
 
+def _format_cmd_preview(c: Dict[str, Any]) -> str:
+    btns = c.get("buttons", [])
+    cols = c.get("cols", 2)
+    tags = [c.get("role", "all")]
+    if c.get("protect"):
+        tags.append("🛡️Protect")
+    if c.get("auto_delete", 0) > 0:
+        tags.append(f"⏳{c['auto_delete']}s")
+    if c.get("forward_admin"):
+        tags.append("📩Fwd")
+    header = f"• <code>/{c['cmd']}</code> ({' | '.join(tags)} | {cols}/row)"
+    if not btns:
+        return header + "\n  <i>No inline buttons</i>"
+    rows = []
+    for i in range(0, len(btns), cols):
+        chunk = btns[i:i + cols]
+        row_str = " ".join(f"[{b['text']}]" for b in chunk)
+        rows.append(f"  ↳ {row_str}")
+        for b in chunk:
+            if b.get("type") == "submenu" and b.get("sub_buttons"):
+                subs = ", ".join(sb["text"] for sb in b["sub_buttons"])
+                rows.append(f"     └ 📂 {b['text']}: {subs}")
+    return header + "\n" + "\n".join(rows)
+
+
 def _features_text(uid: int) -> str:
     draft = drafts.get(uid, {})
     fw = draft.get("framework", "telebot")
     dm = draft.get("deploy_mode", "worker")
     fw_info = FRAMEWORKS[fw]
     dm_info = DEPLOY_MODES[dm]
+    custom_cmds = draft.get("custom_cmds", [])
+    cmd_section = ""
+    if custom_cmds:
+        previews = "\n".join(_format_cmd_preview(c) for c in custom_cmds)
+        cmd_section = f"\n\n📋 <b>Created Commands &amp; Inline Keyboards:</b>\n{previews}"
     return (
         f"⚙️ <b>Framework:</b> {fw_info['title']}\n"
-        f"🖥️ <b>Hosting:</b> {dm_info['title']}\n\n"
+        f"🖥️ <b>Hosting:</b> {dm_info['title']}"
+        f"{cmd_section}\n\n"
         f"<b>Select features to include in your bot:</b>\n"
         f"Tap buttons below to toggle, add custom commands, then click <b>✅ Done (Next)</b>."
     )
@@ -387,7 +418,7 @@ def _cmd_options_kb(uid: int):
 
     return ikb([
         [(f"🔘 Add Inline Button ({btn_count} added)", "cmd_ikb:add")],
-        [(f"📐 Alignment: {cols} per row", "cmd_opt:cols")],
+        [(f"📐 Alignment: {cols} per row", "cmd_opt:cols"), ("👁️ Live Preview", "cmd_opt:preview")],
         [(f"🛡️ Protect Content: {prot}", "cmd_opt:protect"), (f"⏳ Auto-Delete: {autodel}", "cmd_opt:autodel")],
         [(f"🔐 Access: {role_lbl}", "cmd_opt:role"), (f"📩 Fwd Admin: {fwd}", "cmd_opt:fwd")],
         [("❌ Cancel", "cmd_opt:cancel"), ("✅ Save Command", "cmd_opt:save")],
@@ -396,13 +427,12 @@ def _cmd_options_kb(uid: int):
 
 def _cmd_options_text(uid: int) -> str:
     c = pending_cmd[uid]
-    btns = ", ".join(f"{b['text']} ({b.get('type', 'alert')})" for b in c.get("buttons", [])) or "None"
     return (
         f"⚙️ <b>Configure Command <code>/{c['cmd']}</code></b>\n"
-        f"• <b>Reply:</b> {c['reply'][:80]}\n"
-        f"• <b>Alignment:</b> {c.get('cols', 2)} buttons per row\n"
-        f"• <b>Inline Buttons:</b> {btns}\n\n"
-        f"Tap options below to add buttons (including nested sub-menus &amp; ID*Pass forms), change alignment, protect, auto-delete, or restrict to Admins:"
+        f"• <b>Reply:</b> {c['reply'][:80]}\n\n"
+        f"<b>Live Layout Preview:</b>\n"
+        f"{_format_cmd_preview(c)}\n\n"
+        f"Tap <b>👁️ Live Preview</b> to see the actual buttons, or <b>✅ Save Command</b> when ready:"
     )
 
 
@@ -675,6 +705,20 @@ def on_cmd_option(call):
     if opt == "cols":
         cycle = {1: 2, 2: 3, 3: 1}
         c["cols"] = cycle.get(c.get("cols", 2), 2)
+    elif opt == "preview":
+        btns = c.get("buttons", [])
+        cols = c.get("cols", 2)
+        if not btns:
+            bot.answer_callback_query(call.id, "Add at least 1 button first to preview!", show_alert=True)
+            return
+        preview_kb = ikb([(b["text"], f"noop_{i}") for i, b in enumerate(btns)], cols=cols)
+        bot.answer_callback_query(call.id)
+        bot.send_message(
+            call.message.chat.id,
+            f"👁️ <b>Preview of <code>/{c['cmd']}</code>:</b>\n\n{c['reply']}",
+            reply_markup=preview_kb,
+        )
+        return
     elif opt == "protect":
         c["protect"] = not c.get("protect", False)
     elif opt == "autodel":
@@ -795,6 +839,8 @@ def on_step_details(call):
     def _show_summary(m):
         d = drafts[uid]
         feat_names = ", ".join(d["features"]) or "Basic"
+        cmd_previews = "\n".join(_format_cmd_preview(c) for c in d.get("custom_cmds", []))
+        cmd_block = f"\n<b>Commands &amp; Keyboards:</b>\n{cmd_previews}\n" if cmd_previews else ""
         kb = ikb([
             [("📦 Generate & Download ZIP", "build:zip")],
             [("❌ Cancel", "build:cancel")],
@@ -806,8 +852,8 @@ def on_step_details(call):
             f"• <b>Framework:</b> {FRAMEWORKS[d['framework']]['title']}\n"
             f"• <b>Hosting:</b> {DEPLOY_MODES[d['deploy_mode']]['title']}\n"
             f"• <b>Features:</b> {feat_names}\n"
-            f"• <b>Custom Cmds:</b> {len(d['custom_cmds'])}\n"
-            f"• <b>Admin IDs:</b> <code>{d['admin_ids']}</code>\n\n"
+            f"• <b>Admin IDs:</b> <code>{d['admin_ids']}</code>\n"
+            f"{cmd_block}\n"
             f"Click below to generate your complete bot package:",
             reply_markup=kb,
         )
