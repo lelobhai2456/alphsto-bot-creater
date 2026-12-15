@@ -278,6 +278,7 @@ def cmd_create(msg):
         "api_hash": "",
         "mongo_uri": "",
         "force_channel": "",
+        "pdf_channel": "",
     }
     bot.send_message(
         msg.chat.id,
@@ -496,6 +497,8 @@ def on_step_details(call):
             extra_prompts.append(("mongo_uri", "Enter <b>MONGO_URI</b> (or <code>skip</code>):"))
         if "force_join" in feats:
             extra_prompts.append(("force_channel", "Enter <b>Force Join Channel</b> username like <code>@mychannel</code> (or <code>skip</code>):"))
+        if "pdf_vault" in feats:
+            extra_prompts.append(("pdf_channel", "Enter <b>PDF Vault Channel</b> username like <code>@my_pdf_vault</code> (or <code>skip</code>):"))
 
         if not extra_prompts:
             _show_summary(m)

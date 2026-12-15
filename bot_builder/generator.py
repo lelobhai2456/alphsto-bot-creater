@@ -63,6 +63,8 @@ FEATURES = {
     "broadcast": "📣 Admin Broadcast (/broadcast)",
     "ban_sys": "🚫 Ban / Unban Users (/ban, /unban)",
     "stats": "📊 Bot Stats & Uptime (/stats)",
+    "pdf_tools": "📄 PDF Tools (Watermark, Remove WM, Lock, Compress)",
+    "pdf_vault": "📚 Channel PDF Vault & Search",
     "mongo": "🍃 MongoDB Database (fastmon)",
 }
 
@@ -85,6 +87,8 @@ def _build_env(cfg: Dict[str, Any]) -> str:
         lines.append(f"MONGO_URI={cfg.get('mongo_uri') or 'mongodb://localhost:27017'}")
     if "force_join" in feats:
         lines.append(f"FORCE_CHANNEL={cfg.get('force_channel') or '@your_channel'}")
+    if "pdf_vault" in feats:
+        lines.append(f"PDF_CHANNEL={cfg.get('pdf_channel') or '@your_pdf_channel'}")
     if cfg.get("deploy_mode") == "web":
         lines.append("PORT=8080")
     return "\n".join(lines) + "\n"
@@ -98,6 +102,8 @@ def _build_requirements(cfg: Dict[str, Any]) -> str:
     ]
     if "mongo" in cfg.get("features", []):
         reqs.append(f"git+https://github.com/{GITHUB_USER}/fastmon.git")
+    if "pdf_tools" in cfg.get("features", []):
+        reqs.append(f"git+https://github.com/{GITHUB_USER}/fastpdf.git")
     return "\n".join(reqs) + "\n"
 
 
@@ -143,6 +149,8 @@ def _build_render_yaml(cfg: Dict[str, Any]) -> str:
         env_vars.append("      - key: MONGO_URI\n        sync: false")
     if "force_join" in feats:
         env_vars.append("      - key: FORCE_CHANNEL\n        sync: false")
+    if "pdf_vault" in feats:
+        env_vars.append("      - key: PDF_CHANNEL\n        sync: false")
 
     health = "    healthCheckPath: /health\n" if service_type == "web" else ""
 
@@ -244,9 +252,11 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
     name = cfg.get("bot_name", "My Bot")
     is_web = cfg.get("deploy_mode") == "web"
 
-    imports = ["import os", "import time", "from dotenv import load_dotenv", "from fasttg import FastBot, ikb, menu"]
+    imports = ["import os", "import time", "import json", "import tempfile", "from dotenv import load_dotenv", "from fasttg import FastBot, ikb, menu"]
     if "mongo" in feats:
         imports.append("from fastmon import FastMon")
+    if "pdf_tools" in feats:
+        imports.append("import fastpdf")
 
     lines = [
         f'"""\n{name} - Built with fasttg (TeleBot)\n"""',
@@ -270,8 +280,45 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
     if "ban_sys" in feats and "mongo" not in feats:
         lines += ["BANNED_USERS = set()"]
 
+    if "pdf_tools" in feats or "pdf_vault" in feats:
+        lines += ["PDF_STATE = {}"]
+
+    if "pdf_vault" in feats:
+        lines += [
+            'PDF_CHANNEL = os.getenv("PDF_CHANNEL", "@your_pdf_channel")',
+            'PDF_INDEX_FILE = "pdf_index.json"',
+            "def _load_pdf_index():",
+            "    if os.path.exists(PDF_INDEX_FILE):",
+            "        try:",
+            '            with open(PDF_INDEX_FILE, "r", encoding="utf-8") as f:',
+            "                return json.load(f)",
+            "        except Exception:",
+            "            pass",
+            "    return []",
+            "def _save_pdf_index(items):",
+            '    with open(PDF_INDEX_FILE, "w", encoding="utf-8") as f:',
+            "        json.dump(items, f, indent=2)",
+        ]
+
     if "force_join" in feats:
         lines += ['FORCE_CHANNEL = os.getenv("FORCE_CHANNEL", "@your_channel")']
+
+    if "pdf_vault" in feats:
+        lines += [
+            'PDF_CHANNEL = os.getenv("PDF_CHANNEL", "@your_pdf_channel")',
+            'PDF_INDEX_FILE = "pdf_index.json"',
+            "def _load_pdf_index():",
+            "    if os.path.exists(PDF_INDEX_FILE):",
+            "        try:",
+            '            with open(PDF_INDEX_FILE, "r", encoding="utf-8") as f:',
+            "                return json.load(f)",
+            "        except Exception:",
+            "            pass",
+            "    return []",
+            "def _save_pdf_index(items):",
+            '    with open(PDF_INDEX_FILE, "w", encoding="utf-8") as f:',
+            "        json.dump(items, f, indent=2)",
+        ]
 
     if is_web:
         lines += [""] + _keepalive_snippet()
@@ -311,6 +358,10 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
             btn_rows.append('"⏳ Temp Msg"')
         if "admin_fwd" in feats:
             btn_rows.append('"📩 Contact Admin"')
+        if "pdf_tools" in feats:
+            btn_rows.append('"📄 PDF Tools"')
+        if "pdf_vault" in feats:
+            btn_rows.append('"🔍 Search PDF"')
         if not btn_rows:
             btn_rows.append('"ℹ️ Info"')
         lines += [
@@ -455,6 +506,137 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
             f'    bot.reply_to(msg, f"📊 <b>Bot Stats</b>\\n• Users: {{{count_expr}}}\\n• Uptime: {{up}}s")',
         ]
 
+    if "pdf_tools" in feats:
+        lines += [
+            "",
+            '@bot.text("📄 PDF Tools")',
+            '@bot.cmd("pdf", doc="Open PDF tools menu")',
+            "def on_pdf_menu(msg):",
+            "    kb = ikb([",
+            '        [("💧 Add Watermark", "pdf:wm"), ("🧹 Remove Watermark", "pdf:nowm")],',
+            '        [("🔒 Lock PDF", "pdf:lock"), ("🔓 Unlock PDF", "pdf:unlock")],',
+            '        [("🗜️ Compress PDF", "pdf:comp"), ("🔢 Page Numbers", "pdf:num")],',
+            '        [("📝 Extract Text", "pdf:txt"), ("ℹ️ PDF Info", "pdf:info")],',
+            "    ])",
+            '    bot.send_message(msg.chat.id, "📄 <b>PDF Tools</b>\\nChoose an action:", reply_markup=kb)',
+            "",
+            '@bot.click("pdf:")',
+            "def on_pdf_action(call):",
+            '    action = call.data.split(":")[1]',
+            "    bot.answer_callback_query(call.id)",
+            '    if action in ("wm", "nowm", "lock", "unlock"):',
+            '        prompt_map = {"wm": "💧 Send watermark text:", "nowm": "🧹 Send watermark text to remove (or \'auto\'):", "lock": "🔒 Send password to lock PDF:", "unlock": "🔓 Send PDF password to unlock:"}',
+            "        sent = bot.send_message(call.message.chat.id, prompt_map[action])",
+            "        def _get_param(m, ctx):",
+            '            ctx["param"] = m.text.strip()',
+            '            bot.send_message(m.chat.id, "📎 Now send your PDF file (or /cancel):")',
+            "        bot.ask(sent, [_get_param, lambda m, ctx: _process_pdf_file(m, action, ctx.get('param', ''))])",
+            "    else:",
+            '        sent = bot.send_message(call.message.chat.id, "📎 Send your PDF file (or /cancel):")',
+            '        bot.ask(sent, [lambda m, ctx: _process_pdf_file(m, action, "")])',
+            "",
+            "def _process_pdf_file(msg, action, param):",
+            '    if not msg.document or not (msg.document.file_name or "").lower().endswith(".pdf"):',
+            '        bot.send_message(msg.chat.id, "❌ Please send a valid .pdf file.")',
+            "        return",
+            "    tmp_dir = tempfile.mkdtemp()",
+            '    in_path = os.path.join(tmp_dir, "input.pdf")',
+            '    out_path = os.path.join(tmp_dir, f"out_{msg.document.file_name}")',
+            "    file_info = bot.get_file(msg.document.file_id)",
+            "    with open(in_path, 'wb') as f:",
+            "        f.write(bot.download_file(file_info.file_path))",
+            "    try:",
+            '        if action == "wm":',
+            '            fastpdf.watermark(in_path, out_path, text=param or "CONFIDENTIAL")',
+            '        elif action == "nowm":',
+            '            fastpdf.remove_watermark(in_path, out_path, target_text=None if param.lower() == "auto" else param)',
+            '        elif action == "lock":',
+            "            fastpdf.lock(in_path, out_path, password=param)",
+            '        elif action == "unlock":',
+            "            fastpdf.unlock(in_path, out_path, password=param)",
+            '        elif action == "comp":',
+            "            fastpdf.compress(in_path, out_path)",
+            '        elif action == "num":',
+            "            fastpdf.page_numbers(in_path, out_path)",
+            '        elif action == "txt":',
+            "            txt = fastpdf.extract_text(in_path) or 'No text found.'",
+            '            bot.send_message(msg.chat.id, f"📝 <b>Extracted Text:</b>\\n<pre>{txt[:3500]}</pre>")',
+            "            return",
+            '        elif action == "info":',
+            "            meta = fastpdf.info(in_path)",
+            '            bot.send_message(msg.chat.id, f"ℹ️ <b>PDF Info</b>\\n• Pages: {meta[\'pages\']}\\n• Size: {meta[\'size_kb\']} KB\\n• Encrypted: {meta[\'encrypted\']}")',
+            "            return",
+            '        with open(out_path, "rb") as doc_f:',
+            "            bot.send_document(msg.chat.id, doc_f, caption='✅ Processed with fastpdf!')",
+            "    except Exception as e:",
+            '        bot.send_message(msg.chat.id, f"❌ Error: {e}")',
+        ]
+
+    if "pdf_vault" in feats:
+        protect_flag = "True" if "protect" in feats else "False"
+        lines += [
+            "",
+            '@bot.cmd("addpdf", doc="Upload PDF to Channel Vault (Admin)")',
+            "@bot.admin()",
+            "def on_add_pdf(msg):",
+            '    sent = bot.send_message(msg.chat.id, "📤 Send the PDF file to store in the Channel Vault (or /cancel):")',
+            "    def _save_pdf(m, ctx):",
+            '        if not m.document or not (m.document.file_name or "").lower().endswith(".pdf"):',
+            '            bot.send_message(m.chat.id, "❌ Please send a .pdf document.")',
+            "            return",
+            '        title = (m.caption or m.document.file_name or "Untitled").strip()',
+            "        copied = bot.copy_message(chat_id=PDF_CHANNEL, from_chat_id=m.chat.id, message_id=m.message_id)",
+        ]
+        if "mongo" in feats:
+            lines += [
+                '        db.col("pdfs").set(copied.message_id, title=title, file_name=m.document.file_name, msg_id=copied.message_id)',
+            ]
+        else:
+            lines += [
+                "        items = _load_pdf_index()",
+                '        items.append({"title": title, "file_name": m.document.file_name, "msg_id": copied.message_id})',
+                "        _save_pdf_index(items)",
+            ]
+        lines += [
+            '        bot.send_message(m.chat.id, f"✅ Stored <b>{title}</b> in {PDF_CHANNEL}!")',
+            "    bot.ask(sent, [_save_pdf])",
+            "",
+            '@bot.text("🔍 Search PDF")',
+            '@bot.cmd("search", doc="Search PDFs in Vault: /search <keyword>")',
+            "def on_search_pdf(msg):",
+            '    q = msg.text.partition(" ")[2].strip() if msg.text.startswith("/search") else ""',
+            "    if not q:",
+            '        sent = bot.send_message(msg.chat.id, "🔍 Enter PDF name or keyword to search:")',
+            "        bot.ask(sent, [lambda m, ctx: _run_pdf_search(m.chat.id, m.text.strip())])",
+            "        return",
+            "    _run_pdf_search(msg.chat.id, q)",
+            "",
+            "def _run_pdf_search(chat_id, query):",
+        ]
+        if "mongo" in feats:
+            lines += [
+                '    all_docs = db.col("pdfs").find()',
+                '    matches = [d for d in all_docs if query.lower() in d.get("title", "").lower() or query.lower() in d.get("file_name", "").lower()][:10]',
+            ]
+        else:
+            lines += [
+                "    items = _load_pdf_index()",
+                '    matches = [d for d in items if query.lower() in d.get("title", "").lower() or query.lower() in d.get("file_name", "").lower()][:10]',
+            ]
+        lines += [
+            "    if not matches:",
+            '        bot.send_message(chat_id, f"❌ No PDFs found matching <b>{query}</b>.")',
+            "        return",
+            '    kb = ikb([[(f"📄 {m[\'title\'][:40]}", f"getpdf:{m[\'msg_id\']}")] for m in matches])',
+            '    bot.send_message(chat_id, f"📚 <b>Results for \'{query}\':</b>", reply_markup=kb)',
+            "",
+            '@bot.click("getpdf:")',
+            "def on_get_pdf(call):",
+            '    msg_id = int(call.data.split(":")[1])',
+            '    bot.answer_callback_query(call.id, "Sending PDF...")',
+            f"    bot.copy_post(PDF_CHANNEL, call.message.chat.id, msg_id, protect={protect_flag})",
+        ]
+
     for c in custom_cmds:
         cname = c["cmd"].lstrip("/")
         creply = c["reply"].replace('"', '\\"')
@@ -503,9 +685,19 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
         f'"""\n{name} - Built with {fw_pkg}\n"""',
         "import os",
         "import time",
+        "import json",
+        "import tempfile",
         "from dotenv import load_dotenv",
         f"from {fw_pkg} import {fw_cls}, ikb, menu",
     ]
+    if "pdf_tools" in feats or "pdf_vault" in feats:
+        if is_pyro:
+            lines.append("from pyrogram import filters")
+        else:
+            lines.append("from aiogram import F")
+            lines.append("from aiogram.types import FSInputFile")
+    if "pdf_tools" in feats:
+        lines.append("import fastpdf")
     if "mongo" in feats:
         lines.append("from fastmon import FastAsyncMon")
 
@@ -537,6 +729,26 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
     if "ban_sys" in feats and "mongo" not in feats:
         lines += ["BANNED_USERS = set()"]
 
+    if "pdf_tools" in feats or "pdf_vault" in feats:
+        lines += ["PDF_STATE = {}"]
+
+    if "pdf_vault" in feats:
+        lines += [
+            'PDF_CHANNEL = os.getenv("PDF_CHANNEL", "@your_pdf_channel")',
+            'PDF_INDEX_FILE = "pdf_index.json"',
+            "def _load_pdf_index():",
+            "    if os.path.exists(PDF_INDEX_FILE):",
+            "        try:",
+            '            with open(PDF_INDEX_FILE, "r", encoding="utf-8") as f:',
+            "                return json.load(f)",
+            "        except Exception:",
+            "            pass",
+            "    return []",
+            "def _save_pdf_index(items):",
+            '    with open(PDF_INDEX_FILE, "w", encoding="utf-8") as f:',
+            "        json.dump(items, f, indent=2)",
+        ]
+
     if is_web:
         lines += [""] + _keepalive_snippet()
 
@@ -566,6 +778,10 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
             btn_rows.append('"🔒 Protected"')
         if "temp_msg" in feats:
             btn_rows.append('"⏳ Temp Msg"')
+        if "pdf_tools" in feats:
+            btn_rows.append('"📄 PDF Tools"')
+        if "pdf_vault" in feats:
+            btn_rows.append('"🔍 Search PDF"')
         if not btn_rows:
             btn_rows.append('"ℹ️ Info"')
         lines += [
@@ -703,6 +919,163 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
             f"    total = {count_expr}",
             f'    {reply_fn}(f"📊 <b>Bot Stats</b>\\n• Users: {{total}}\\n• Uptime: {{up}}s")',
         ]
+
+    if "pdf_tools" in feats:
+        lines += [
+            "",
+            '@bot.text("📄 PDF Tools")',
+            '@bot.cmd("pdf", doc="Open PDF tools menu")',
+            f"async def on_pdf_menu({arg_sig}):",
+            "    kb = ikb([",
+            '        [("💧 Add Watermark", "pdf:wm"), ("🧹 Remove Watermark", "pdf:nowm")],',
+            '        [("🔒 Lock PDF", "pdf:lock"), ("🔓 Unlock PDF", "pdf:unlock")],',
+            '        [("🗜️ Compress PDF", "pdf:comp"), ("🔢 Page Numbers", "pdf:num")],',
+            '        [("📝 Extract Text", "pdf:txt"), ("ℹ️ PDF Info", "pdf:info")],',
+            "    ])",
+            f'    {reply_fn}("📄 <b>PDF Tools</b>\\nChoose an action:", reply_markup=kb)',
+            "",
+            '@bot.click("pdf:")',
+            f"async def on_pdf_action({call_sig}):",
+            '    action = call.data.split(":")[1]',
+            "    uid = call.from_user.id",
+            "    await call.answer()",
+            '    if action in ("wm", "nowm", "lock", "unlock"):',
+            '        PDF_STATE[uid] = {"action": action, "awaiting": "param", "param": ""}',
+            '        prompt_map = {"wm": "💧 Send watermark text:", "nowm": "🧹 Send watermark text to remove (or \'auto\'):", "lock": "🔒 Send password to lock PDF:", "unlock": "🔓 Send PDF password to unlock:"}',
+            "        await bot.send_message(call.message.chat.id, prompt_map[action])",
+            "    else:",
+            '        PDF_STATE[uid] = {"action": action, "awaiting": "file", "param": ""}',
+            '        await bot.send_message(call.message.chat.id, "📎 Now send your PDF file:")',
+            "",
+            "@bot.text()",
+            f"async def on_pdf_param_text({arg_sig}):",
+            "    uid = msg.from_user.id",
+            "    st = PDF_STATE.get(uid)",
+            '    if st and st.get("awaiting") == "param" and msg.text and not msg.text.startswith("/"):',
+            '        st["param"] = msg.text.strip()',
+            '        st["awaiting"] = "file"',
+            f'        {reply_fn}("📎 Now send your PDF file:")',
+        ]
+
+    if "pdf_vault" in feats:
+        protect_flag = "True" if "protect" in feats else "False"
+        lines += [
+            "",
+            '@bot.cmd("addpdf", doc="Upload PDF to Channel Vault (Admin)")',
+            "@bot.admin()",
+            f"async def on_add_pdf({arg_sig}):",
+            '    PDF_STATE[msg.from_user.id] = {"action": "vault_add", "awaiting": "file"}',
+            f'    {reply_fn}("📤 Send the PDF file to store in the Channel Vault:")',
+            "",
+            '@bot.text("🔍 Search PDF")',
+            '@bot.cmd("search", doc="Search PDFs in Vault: /search <keyword>")',
+            f"async def on_search_pdf({arg_sig}):",
+            '    q = msg.text.partition(" ")[2].strip() if msg.text and msg.text.startswith("/search") else ""',
+            "    if not q:",
+            f'        {reply_fn}("🔍 Usage: <code>/search &lt;keyword&gt;</code>")',
+            "        return",
+        ]
+        if "mongo" in feats:
+            lines += [
+                '    all_docs = await db.col("pdfs").find()',
+                '    matches = [d for d in all_docs if q.lower() in d.get("title", "").lower() or q.lower() in d.get("file_name", "").lower()][:10]',
+            ]
+        else:
+            lines += [
+                "    items = _load_pdf_index()",
+                '    matches = [d for d in items if q.lower() in d.get("title", "").lower() or q.lower() in d.get("file_name", "").lower()][:10]',
+            ]
+        lines += [
+            "    if not matches:",
+            f'        {reply_fn}(f"❌ No PDFs found matching <b>{{q}}</b>.")',
+            "        return",
+            '    kb = ikb([[(f"📄 {m[\'title\'][:40]}", f"getpdf:{m[\'msg_id\']}")] for m in matches])',
+            f'    {reply_fn}(f"📚 <b>Results for \'{{q}}\':</b>", reply_markup=kb)',
+            "",
+            '@bot.click("getpdf:")',
+            f"async def on_get_pdf({call_sig}):",
+            '    msg_id = int(call.data.split(":")[1])',
+            '    await call.answer("Sending PDF...")',
+            f"    await bot.copy_post(PDF_CHANNEL, call.message.chat.id, msg_id, protect={protect_flag})",
+        ]
+
+    if "pdf_tools" in feats or "pdf_vault" in feats:
+        doc_deco = "@bot.on_message(filters.document)" if is_pyro else "@bot.dp.message(F.document)"
+        lines += [
+            "",
+            doc_deco,
+            f"async def on_document_received({arg_sig}):",
+            "    uid = msg.from_user.id",
+            "    st = PDF_STATE.pop(uid, None)",
+            "    if not st or not msg.document:",
+            "        return",
+            '    if not (msg.document.file_name or "").lower().endswith(".pdf"):',
+            f'        {reply_fn}("❌ Please send a valid .pdf file.")',
+            "        return",
+            '    action = st.get("action")',
+        ]
+        if "pdf_vault" in feats:
+            msg_id_expr = "msg.id" if is_pyro else "msg.message_id"
+            copied_id_expr = "copied.id" if is_pyro else "copied.message_id"
+            lines += [
+                '    if action == "vault_add":',
+                '        title = (msg.caption or msg.document.file_name or "Untitled").strip()',
+                f"        copied = await bot.copy_message(chat_id=PDF_CHANNEL, from_chat_id=msg.chat.id, message_id={msg_id_expr})",
+            ]
+            if "mongo" in feats:
+                lines += [
+                    f'        await db.col("pdfs").set({copied_id_expr}, title=title, file_name=msg.document.file_name, msg_id={copied_id_expr})',
+                ]
+            else:
+                lines += [
+                    "        items = _load_pdf_index()",
+                    f'        items.append({{"title": title, "file_name": msg.document.file_name, "msg_id": {copied_id_expr}}})',
+                    "        _save_pdf_index(items)",
+                ]
+            lines += [
+                f'        {reply_fn}(f"✅ Stored <b>{{title}}</b> in {{PDF_CHANNEL}}!")',
+                "        return",
+            ]
+        if "pdf_tools" in feats:
+            lines += [
+                "    tmp_dir = tempfile.mkdtemp()",
+                '    in_path = os.path.join(tmp_dir, "input.pdf")',
+                '    out_path = os.path.join(tmp_dir, f"out_{msg.document.file_name}")',
+            ]
+            if is_pyro:
+                lines.append("    await client.download_media(msg.document.file_id, file_name=in_path)")
+            else:
+                lines += [
+                    "    file_obj = await bot.get_file(msg.document.file_id)",
+                    "    await bot.download_file(file_obj.file_path, in_path)",
+                ]
+            lines += [
+                '    param = st.get("param", "")',
+                "    try:",
+                '        if action == "wm":',
+                '            fastpdf.watermark(in_path, out_path, text=param or "CONFIDENTIAL")',
+                '        elif action == "nowm":',
+                '            fastpdf.remove_watermark(in_path, out_path, target_text=None if param.lower() == "auto" else param)',
+                '        elif action == "lock":',
+                "            fastpdf.lock(in_path, out_path, password=param)",
+                '        elif action == "unlock":',
+                "            fastpdf.unlock(in_path, out_path, password=param)",
+                '        elif action == "comp":',
+                "            fastpdf.compress(in_path, out_path)",
+                '        elif action == "num":',
+                "            fastpdf.page_numbers(in_path, out_path)",
+                '        elif action == "txt":',
+                "            txt = fastpdf.extract_text(in_path) or 'No text found.'",
+                f'            {reply_fn}(f"📝 <b>Extracted Text:</b>\\n<pre>{{txt[:3500]}}</pre>")',
+                "            return",
+                '        elif action == "info":',
+                "            meta = fastpdf.info(in_path)",
+                f'            {reply_fn}(f"ℹ️ <b>PDF Info</b>\\n• Pages: {{meta[\'pages\']}}\\n• Size: {{meta[\'size_kb\']}} KB\\n• Encrypted: {{meta[\'encrypted\']}}")',
+                "            return",
+                "        await bot.send_document(msg.chat.id, " + ("out_path" if is_pyro else "FSInputFile(out_path)") + ", caption='✅ Processed with fastpdf!')",
+                "    except Exception as e:",
+                f'        {reply_fn}(f"❌ Error: {{e}}")',
+            ]
 
     for c in custom_cmds:
         cname = c["cmd"].lstrip("/")

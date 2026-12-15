@@ -34,6 +34,12 @@ REPOS = {
         "desc": "Ultra-fast Sync & Async MongoDB wrapper for Telegram Bots",
         "deps": ["pymongo>=4.6.0", "motor>=3.3.0"],
     },
+    "fastpdf": {
+        "pkg": "fastpdf",
+        "name": "fastpdf",
+        "desc": "Ultra-fast PDF watermarking, watermark removal, formatting, compression & security toolkit",
+        "deps": ["pypdf>=4.0.0", "reportlab>=4.0.0", "pillow>=10.0.0"],
+    },
 }
 
 GITIGNORE = """__pycache__/
