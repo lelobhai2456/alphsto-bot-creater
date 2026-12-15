@@ -266,6 +266,244 @@ def _keepalive_snippet() -> List[str]:
     ]
 
 
+def _emit_button_tuple(b: Dict[str, Any], cb_id: str) -> str:
+    btext = b["text"].replace('"', '\\"')
+    btype = b.get("type", "url" if b.get("is_url") else "alert")
+    if btype == "url":
+        btarget = b["target"].replace('"', '\\"')
+        return f'("{btext}", "{btarget}")'
+    return f'("{btext}", "{cb_id}")'
+
+
+def _emit_input_block_sync(cb_id: str, b: Dict[str, Any]) -> List[str]:
+    mode = b.get("input_mode", "step")
+    fields = b.get("fields", ["ID", "Password"])
+    btext = b["text"].replace('"', '\\"')
+    lines = [
+        "",
+        f'@bot.click("{cb_id}")',
+        f"def on_{cb_id}(call):",
+        "    bot.answer_callback_query(call.id)",
+    ]
+    if mode == "star":
+        fmt = "*".join(fields)
+        lines += [
+            f'    sent = bot.send_message(call.message.chat.id, "⭐ <b>{btext}</b>\\nSend in format: <code>{fmt}</code> (or /cancel):")',
+            f"    def _on_star_{cb_id}(m, ctx):",
+            '        parts = [p.strip() for p in m.text.split("*")]',
+            f"        if len(parts) < {len(fields)}:",
+            f'            bot.send_message(m.chat.id, "❌ Invalid format! Please use <code>{fmt}</code>")',
+            "            return",
+            f'        summary = "\\n".join(f"• <b>{{k}}:</b> <code>{{v}}</code>" for k, v in zip({fields!r}, parts))',
+            f'        bot.alert_admin(f"📥 <b>{btext} Submission</b>\\nFrom: {{m.from_user.first_name}} (<code>{{m.from_user.id}}</code>)\\n\\n{{summary}}")',
+            '        bot.send_message(m.chat.id, "✅ Submitted &amp; forwarded to Admin!")',
+            f"    bot.ask(sent, [_on_star_{cb_id}])",
+        ]
+    else:
+        first_f = fields[0].replace('"', '\\"')
+        lines += [
+            f'    sent = bot.send_message(call.message.chat.id, "📝 <b>{btext}</b>\\nEnter <b>{first_f}</b> (or /cancel):")',
+        ]
+        step_names = []
+        for fi, fname in enumerate(fields):
+            sfn = f"_step_{cb_id}_{fi}"
+            step_names.append(sfn)
+            safe_fname = fname.replace('"', '\\"')
+            lines.append(f"    def {sfn}(m, ctx):")
+            lines.append(f'        ctx["{safe_fname}"] = m.text.strip()')
+            if fi + 1 < len(fields):
+                next_f = fields[fi + 1].replace('"', '\\"')
+                lines.append(f'        bot.send_message(m.chat.id, "Enter <b>{next_f}</b>:")')
+            else:
+                lines += [
+                    '        summary = "\\n".join(f"• <b>{k}:</b> <code>{v}</code>" for k, v in ctx.items())',
+                    f'        bot.alert_admin(f"📥 <b>{btext} Submission</b>\\nFrom: {{m.from_user.first_name}} (<code>{{m.from_user.id}}</code>)\\n\\n{{summary}}")',
+                    '        bot.send_message(m.chat.id, "✅ Submitted &amp; forwarded to Admin!")',
+                ]
+        lines.append(f"    bot.ask(sent, [{', '.join(step_names)}])")
+    return lines
+
+
+def _emit_input_block_async(cb_id: str, b: Dict[str, Any], call_sig: str) -> List[str]:
+    mode = b.get("input_mode", "step")
+    fields = b.get("fields", ["ID", "Password"])
+    btext = b["text"].replace('"', '\\"')
+    lines = [
+        "",
+        f'@bot.click("{cb_id}")',
+        f"async def on_{cb_id}({call_sig}):",
+        "    await call.answer()",
+        "    uid = call.from_user.id",
+    ]
+    if mode == "star":
+        fmt = "*".join(fields)
+        lines += [
+            f'    INPUT_STATE[uid] = {{"mode": "star", "label": "{btext}", "fields": {fields!r}}}',
+            f'    await bot.send_message(call.message.chat.id, "⭐ <b>{btext}</b>\\nSend in format: <code>{fmt}</code>:")',
+        ]
+    else:
+        first_f = fields[0].replace('"', '\\"')
+        lines += [
+            f'    INPUT_STATE[uid] = {{"mode": "step", "label": "{btext}", "fields": {fields!r}, "idx": 0, "data": {{}}}}',
+            f'    await bot.send_message(call.message.chat.id, "📝 <b>{btext}</b>\\nEnter <b>{first_f}</b>:")',
+        ]
+    return lines
+
+
+def _emit_custom_commands(
+    custom_cmds: List[Dict[str, Any]],
+    is_async: bool = False,
+    is_pyro: bool = False,
+    reply_fn: str = "bot.send_message",
+    arg_sig: str = "msg",
+    call_sig: str = "call",
+) -> List[str]:
+    lines: List[str] = []
+    has_async_input = False
+
+    for c in custom_cmds:
+        cname = c["cmd"].lstrip("/")
+        safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", cname)
+        creply = c["reply"].replace('"', '\\"')
+        role = c.get("role", "all")
+        fwd = c.get("forward_admin", False)
+        btns = c.get("buttons", [])
+        cols = c.get("cols", 2)
+        prot = c.get("protect", False)
+        autodel = c.get("auto_delete", 0)
+
+        kb_fn = f"_kb_{safe_name}"
+        if btns:
+            btn_tuples = [_emit_button_tuple(b, f"cc_{safe_name}_{idx}") for idx, b in enumerate(btns)]
+            lines += [
+                "",
+                f"def {kb_fn}():",
+                f"    return ikb([{', '.join(btn_tuples)}], cols={cols})",
+            ]
+
+        lines += ["", f'@bot.cmd("{cname}", doc="Custom command")']
+        if role == "admin":
+            lines.append('@bot.admin(error="⛔ Admin only command.")')
+        elif role == "auth":
+            lines.append('@bot.auth(error="🔒 Authorized users only.")')
+
+        async_kw = "async " if is_async else ""
+        await_kw = "await " if is_async else ""
+        lines.append(f"{async_kw}def custom_{safe_name}({arg_sig}):")
+        if fwd:
+            lines.append(f'    {await_kw}bot.to_admin(msg, note="User triggered /{cname}")')
+
+        lines.append(f"    kb = {kb_fn}() if {bool(btns)} else None")
+        if autodel > 0:
+            lines.append(f'    {await_kw}bot.send_temp(msg.chat.id, "{creply}", sec={autodel}, menu=kb)')
+        elif prot:
+            lines.append(f'    {await_kw}bot.send_safe(msg.chat.id, "{creply}", menu=kb)')
+        elif is_async:
+            lines.append(f'    {reply_fn}("{creply}", reply_markup=kb)')
+        else:
+            lines.append(f'    bot.send_message(msg.chat.id, "{creply}", reply_markup=kb)')
+
+        # Back handler if any button is a submenu
+        if any(b.get("type") == "submenu" for b in btns):
+            lines += [
+                "",
+                f'@bot.click("back_{safe_name}")',
+                f"{async_kw}def on_back_{safe_name}({call_sig}):",
+                f'    {await_kw}bot.edit_message_text("{creply}", chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup={kb_fn}())',
+                f"    {await_kw}bot.answer_callback_query(call.id)" if not is_async else "    await call.answer()",
+            ]
+
+        for idx, b in enumerate(btns):
+            cb_id = f"cc_{safe_name}_{idx}"
+            btype = b.get("type", "url" if b.get("is_url") else "alert")
+            if btype == "alert":
+                cb_reply = b["target"].replace('"', '\\"')
+                lines += [
+                    "",
+                    f'@bot.click("{cb_id}")',
+                    f"{async_kw}def on_{cb_id}({call_sig}):",
+                    (f'    await call.answer("{cb_reply[:180]}", show_alert=True)' if is_async else f'    bot.answer_callback_query(call.id, "{cb_reply[:180]}", show_alert=True)'),
+                ]
+            elif btype == "input":
+                if is_async:
+                    has_async_input = True
+                    lines += _emit_input_block_async(cb_id, b, call_sig)
+                else:
+                    lines += _emit_input_block_sync(cb_id, b)
+            elif btype == "submenu":
+                subs = b.get("sub_buttons", [])
+                scols = b.get("sub_cols", 2)
+                sub_tuples = [_emit_button_tuple(sb, f"sub_{cb_id}_{si}") for si, sb in enumerate(subs)]
+                sub_tuples.append(f'("⬅️ Back", "back_{safe_name}")')
+                btext = b["text"].replace('"', '\\"')
+                lines += [
+                    "",
+                    f'@bot.click("{cb_id}")',
+                    f"{async_kw}def on_{cb_id}({call_sig}):",
+                    f"    sub_kb = ikb([{', '.join(sub_tuples)}], cols={scols})",
+                    f'    {await_kw}bot.edit_message_text("📂 <b>{btext}</b>\\nChoose an option:", chat_id=call.message.chat.id, message_id=call.message.message_id, reply_markup=sub_kb)',
+                    ("    await call.answer()" if is_async else "    bot.answer_callback_query(call.id)"),
+                ]
+                for si, sb in enumerate(subs):
+                    sub_id = f"sub_{cb_id}_{si}"
+                    stype = sb.get("type", "alert")
+                    if stype == "alert":
+                        sreply = sb["target"].replace('"', '\\"')
+                        lines += [
+                            "",
+                            f'@bot.click("{sub_id}")',
+                            f"{async_kw}def on_{sub_id}({call_sig}):",
+                            ("    await call.answer(\"" + sreply[:180] + "\", show_alert=True)" if is_async else f'    bot.answer_callback_query(call.id, "{sreply[:180]}", show_alert=True)'),
+                        ]
+                    elif stype == "input":
+                        if is_async:
+                            has_async_input = True
+                            lines += _emit_input_block_async(sub_id, sb, call_sig)
+                        else:
+                            lines += _emit_input_block_sync(sub_id, sb)
+
+    if is_async and has_async_input:
+        deco = (
+            "@bot.on_message(filters.text & filters.create(lambda _, __, m: m.from_user and m.from_user.id in INPUT_STATE))"
+            if is_pyro
+            else "@bot.dp.message(lambda m: m.text and m.from_user and m.from_user.id in INPUT_STATE)"
+        )
+        lines += [
+            "",
+            deco,
+            f"async def on_custom_input_text({arg_sig}):",
+            "    uid = msg.from_user.id",
+            "    st = INPUT_STATE.get(uid)",
+            "    if not st:",
+            "        return",
+            '    if st["mode"] == "star":',
+            '        parts = [p.strip() for p in msg.text.split("*")]',
+            '        fields = st["fields"]',
+            "        if len(parts) < len(fields):",
+            '            fmt = "*".join(fields)',
+            f'            {reply_fn}(f"❌ Invalid format! Use <code>{{fmt}}</code>")',
+            "            return",
+            "        INPUT_STATE.pop(uid, None)",
+            '        summary = "\\n".join(f"• <b>{k}:</b> <code>{v}</code>" for k, v in zip(fields, parts))',
+            '        await bot.alert_admin(f"📥 <b>{st[\'label\']} Submission</b>\\nFrom: {msg.from_user.first_name} (<code>{uid}</code>)\\n\\n{summary}")',
+            f'        {reply_fn}("✅ Submitted &amp; forwarded to Admin!")',
+            "    else:",
+            '        idx = st["idx"]',
+            '        fields = st["fields"]',
+            '        st["data"][fields[idx]] = msg.text.strip()',
+            "        if idx + 1 < len(fields):",
+            '            st["idx"] = idx + 1',
+            '            next_f = fields[idx + 1]',
+            f'            {reply_fn}(f"Enter <b>{{next_f}}</b>:")',
+            "        else:",
+            "            INPUT_STATE.pop(uid, None)",
+            '            summary = "\\n".join(f"• <b>{k}:</b> <code>{v}</code>" for k, v in st["data"].items())',
+            '            await bot.alert_admin(f"📥 <b>{st[\'label\']} Submission</b>\\nFrom: {msg.from_user.first_name} (<code>{uid}</code>)\\n\\n{summary}")',
+            f'            {reply_fn}("✅ Submitted &amp; forwarded to Admin!")',
+        ]
+    return lines
+
+
 def _build_telebot_main(cfg: Dict[str, Any]) -> str:
     feats = set(cfg.get("features", []))
     custom_cmds: List[Dict[str, Any]] = cfg.get("custom_cmds", [])
@@ -299,6 +537,8 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
 
     if "ban_sys" in feats and "mongo" not in feats:
         lines += ["BANNED_USERS = set()"]
+
+    lines += ["INPUT_STATE = {}"]
 
     if "pdf_tools" in feats or "pdf_vault" in feats:
         lines += ["PDF_STATE = {}"]
@@ -657,52 +897,7 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
             f"    bot.copy_post(PDF_CHANNEL, call.message.chat.id, msg_id, protect={protect_flag})",
         ]
 
-    for c in custom_cmds:
-        cname = c["cmd"].lstrip("/")
-        safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", cname)
-        creply = c["reply"].replace('"', '\\"')
-        role = c.get("role", "all")
-        fwd = c.get("forward_admin", False)
-        btns = c.get("buttons", [])
-        prot = c.get("protect", False)
-        autodel = c.get("auto_delete", 0)
-
-        lines += ["", f'@bot.cmd("{cname}", doc="Custom command")']
-        if role == "admin":
-            lines.append('@bot.admin(error="⛔ Admin only command.")')
-        elif role == "auth":
-            lines.append('@bot.auth(error="🔒 Authorized users only.")')
-        lines.append(f"def custom_{safe_name}(msg):")
-        if fwd:
-            lines.append(f'    bot.to_admin(msg, note="User triggered /{cname}")')
-
-        if btns:
-            row_items = []
-            for idx, b in enumerate(btns):
-                btext = b["text"].replace('"', '\\"')
-                btarget = b["target"].replace('"', '\\"') if b.get("is_url") else f"cc_{safe_name}_{idx}"
-                row_items.append(f'[("{btext}", "{btarget}")]')
-            lines.append(f"    kb = ikb([{', '.join(row_items)}])")
-        else:
-            lines.append("    kb = None")
-
-        if autodel > 0:
-            lines.append(f'    bot.send_temp(msg.chat.id, "{creply}", sec={autodel}, menu=kb)')
-        elif prot:
-            lines.append(f'    bot.send_safe(msg.chat.id, "{creply}", menu=kb)')
-        else:
-            lines.append(f'    bot.send_message(msg.chat.id, "{creply}", reply_markup=kb)')
-
-        for idx, b in enumerate(btns):
-            if not b.get("is_url"):
-                cb_id = f"cc_{safe_name}_{idx}"
-                cb_reply = b["target"].replace('"', '\\"')
-                lines += [
-                    "",
-                    f'@bot.click("{cb_id}")',
-                    f"def on_{cb_id}(call):",
-                    f'    bot.answer_callback_query(call.id, "{cb_reply[:180]}", show_alert=True)',
-                ]
+    lines += _emit_custom_commands(custom_cmds, is_async=False)
 
     lines += [
         "",
@@ -745,7 +940,10 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
         "from dotenv import load_dotenv",
         f"from {fw_pkg} import {fw_cls}, ikb, menu",
     ]
-    if "pdf_tools" in feats or "pdf_vault" in feats:
+    if ("pdf_tools" in feats or "pdf_vault" in feats or any(
+        b.get("type") == "input" or any(sb.get("type") == "input" for sb in b.get("sub_buttons", []))
+        for c in custom_cmds for b in c.get("buttons", [])
+    )):
         if is_pyro:
             lines.append("from pyrogram import filters")
         else:
@@ -783,6 +981,8 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
 
     if "ban_sys" in feats and "mongo" not in feats:
         lines += ["BANNED_USERS = set()"]
+
+    lines += ["INPUT_STATE = {}"]
 
     if "pdf_tools" in feats or "pdf_vault" in feats:
         lines += ["PDF_STATE = {}"]
@@ -1132,52 +1332,14 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
                 f'        {reply_fn}(f"❌ Error: {{e}}")',
             ]
 
-    for c in custom_cmds:
-        cname = c["cmd"].lstrip("/")
-        safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", cname)
-        creply = c["reply"].replace('"', '\\"')
-        role = c.get("role", "all")
-        fwd = c.get("forward_admin", False)
-        btns = c.get("buttons", [])
-        prot = c.get("protect", False)
-        autodel = c.get("auto_delete", 0)
-
-        lines += ["", f'@bot.cmd("{cname}", doc="Custom command")']
-        if role == "admin":
-            lines.append('@bot.admin(error="⛔ Admin only command.")')
-        elif role == "auth":
-            lines.append('@bot.auth(error="🔒 Authorized users only.")')
-        lines.append(f"async def custom_{safe_name}({arg_sig}):")
-        if fwd:
-            lines.append(f'    await bot.to_admin(msg, note="User triggered /{cname}")')
-
-        if btns:
-            row_items = []
-            for idx, b in enumerate(btns):
-                btext = b["text"].replace('"', '\\"')
-                btarget = b["target"].replace('"', '\\"') if b.get("is_url") else f"cc_{safe_name}_{idx}"
-                row_items.append(f'[("{btext}", "{btarget}")]')
-            lines.append(f"    kb = ikb([{', '.join(row_items)}])")
-        else:
-            lines.append("    kb = None")
-
-        if autodel > 0:
-            lines.append(f'    await bot.send_temp(msg.chat.id, "{creply}", sec={autodel}, menu=kb)')
-        elif prot:
-            lines.append(f'    await bot.send_safe(msg.chat.id, "{creply}", menu=kb)')
-        else:
-            lines.append(f'    {reply_fn}("{creply}", reply_markup=kb)')
-
-        for idx, b in enumerate(btns):
-            if not b.get("is_url"):
-                cb_id = f"cc_{safe_name}_{idx}"
-                cb_reply = b["target"].replace('"', '\\"')
-                lines += [
-                    "",
-                    f'@bot.click("{cb_id}")',
-                    f"async def on_{cb_id}({call_sig}):",
-                    f'    await call.answer("{cb_reply[:180]}", show_alert=True)',
-                ]
+    lines += _emit_custom_commands(
+        custom_cmds,
+        is_async=True,
+        is_pyro=is_pyro,
+        reply_fn=reply_fn,
+        arg_sig=arg_sig,
+        call_sig=call_sig,
+    )
 
     lines += [
         "",

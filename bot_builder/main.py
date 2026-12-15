@@ -21,6 +21,8 @@ plans = PlanManager(file_path=os.path.join(os.path.dirname(__file__), "plans.jso
 drafts: Dict[int, Dict[str, Any]] = {}
 # Temporary holder for custom command being built
 pending_cmd: Dict[int, Dict[str, Any]] = {}
+# Temporary holder for button / submenu being built
+pending_btn: Dict[int, Dict[str, Any]] = {}
 
 
 def _main_menu(uid: int):
@@ -372,10 +374,11 @@ def on_toggle_feature(call):
     bot.answer_callback_query(call.id)
 
 
-# --- Custom Command Adder (with Inline Buttons, Protect, Auto-Delete, Role & Forward) ---
+# --- Custom Command Adder (Alignment, Nested Sub-Menus, ID*Pass / Step Forms, Protect, Auto-Delete, Role & Forward) ---
 def _cmd_options_kb(uid: int):
     c = pending_cmd[uid]
     btn_count = len(c.get("buttons", []))
+    cols = c.get("cols", 2)
     prot = "ON 🛡️" if c.get("protect") else "OFF"
     autodel = f"{c['auto_delete']}s ⏳" if c.get("auto_delete", 0) > 0 else "OFF"
     role_map = {"all": "🌍 Everyone", "auth": "✅ Auth Only", "admin": "👑 Admin Only"}
@@ -384,6 +387,7 @@ def _cmd_options_kb(uid: int):
 
     return ikb([
         [(f"🔘 Add Inline Button ({btn_count} added)", "cmd_ikb:add")],
+        [(f"📐 Alignment: {cols} per row", "cmd_opt:cols")],
         [(f"🛡️ Protect Content: {prot}", "cmd_opt:protect"), (f"⏳ Auto-Delete: {autodel}", "cmd_opt:autodel")],
         [(f"🔐 Access: {role_lbl}", "cmd_opt:role"), (f"📩 Fwd Admin: {fwd}", "cmd_opt:fwd")],
         [("❌ Cancel", "cmd_opt:cancel"), ("✅ Save Command", "cmd_opt:save")],
@@ -392,12 +396,35 @@ def _cmd_options_kb(uid: int):
 
 def _cmd_options_text(uid: int) -> str:
     c = pending_cmd[uid]
-    btns = ", ".join(b["text"] for b in c.get("buttons", [])) or "None"
+    btns = ", ".join(f"{b['text']} ({b.get('type', 'alert')})" for b in c.get("buttons", [])) or "None"
     return (
         f"⚙️ <b>Configure Command <code>/{c['cmd']}</code></b>\n"
         f"• <b>Reply:</b> {c['reply'][:80]}\n"
+        f"• <b>Alignment:</b> {c.get('cols', 2)} buttons per row\n"
         f"• <b>Inline Buttons:</b> {btns}\n\n"
-        f"Tap options below to add inline buttons, protect content, auto-delete, restrict to Admins, or forward to Admin:"
+        f"Tap options below to add buttons (including nested sub-menus &amp; ID*Pass forms), change alignment, protect, auto-delete, or restrict to Admins:"
+    )
+
+
+def _submenu_kb(uid: int):
+    b = pending_btn[uid]
+    cnt = len(b.get("sub_buttons", []))
+    scols = b.get("sub_cols", 2)
+    return ikb([
+        [(f"➕ Add Sub-Button ({cnt} added)", "sub_btn:add")],
+        [(f"📐 Sub-Menu Alignment: {scols} per row", "sub_btn:cols")],
+        [("✅ Done Sub-Menu", "sub_btn:done")],
+    ])
+
+
+def _submenu_text(uid: int) -> str:
+    b = pending_btn[uid]
+    subs = ", ".join(f"{sb['text']} ({sb.get('type', 'alert')})" for sb in b.get("sub_buttons", [])) or "None"
+    return (
+        f"📂 <b>Nested Sub-Menu for Button: <code>{b['text']}</code></b>\n"
+        f"• <b>Alignment:</b> {b.get('sub_cols', 2)} per row\n"
+        f"• <b>Sub-Buttons:</b> {subs}\n\n"
+        f"Add buttons inside this sub-menu, then click <b>✅ Done Sub-Menu</b>:"
     )
 
 
@@ -410,7 +437,7 @@ def on_add_custom_cmd(call):
     bot.answer_callback_query(call.id)
     sent = bot.send_message(
         call.message.chat.id,
-        "➕ <b>Add Custom Command</b>\nSend the command name (e.g. <code>about</code>) or /cancel:",
+        "➕ <b>Add Custom Command</b>\nSend the command name (e.g. <code>login</code> or <code>about</code>) or /cancel:",
     )
 
     def _get_cmd_name(m, ctx):
@@ -421,6 +448,7 @@ def on_add_custom_cmd(call):
         pending_cmd[uid] = {
             "cmd": ctx["cmd"],
             "reply": m.text,
+            "cols": 2,
             "buttons": [],
             "protect": False,
             "auto_delete": 0,
@@ -445,32 +473,193 @@ def on_cmd_add_btn(call):
     bot.answer_callback_query(call.id)
     sent = bot.send_message(
         call.message.chat.id,
-        "🔘 <b>New Inline Button</b>\nSend the <b>Button Text</b> (e.g. <code>Open Website 🌐</code>):",
+        "🔘 <b>New Inline Button</b>\nSend the <b>Button Text</b> (e.g. <code>Login 🔐</code> or <code>College 🎓</code>):",
     )
 
     def _get_btn_text(m, ctx):
-        ctx["btn_text"] = m.text.strip()
-        bot.send_message(
-            m.chat.id,
-            f"Now send the <b>URL</b> (e.g. <code>https://google.com</code>) for a redirect button,\n"
-            f"OR send a <b>reply message</b> (e.g. <code>Thanks for clicking!</code>) for a callback button:",
+        pending_btn[uid] = {
+            "text": m.text.strip(),
+            "type": "alert",
+            "target": "",
+            "input_mode": "step",
+            "fields": ["ID", "Password"],
+            "sub_buttons": [],
+            "sub_cols": 2,
+            "in_submenu": False,
+        }
+        kb = ikb([
+            [("🌐 URL Redirect", "btype:url"), ("💬 Popup Alert", "btype:alert")],
+            [("📂 Nested Sub-Menu", "btype:submenu"), ("📝 Input Form (ID/Pass)", "btype:input")],
+        ])
+        bot.send_message(m.chat.id, f"Choose action for button <b>{m.text.strip()}</b>:", reply_markup=kb)
+
+    bot.ask(sent, [_get_btn_text])
+
+
+@bot.click("btype:")
+def on_btn_type(call):
+    uid = call.from_user.id
+    if uid not in pending_btn or uid not in pending_cmd:
+        bot.answer_callback_query(call.id, "Session expired.", show_alert=True)
+        return
+
+    btype = call.data.split(":")[1]
+    b = pending_btn[uid]
+    b["type"] = btype
+    bot.answer_callback_query(call.id)
+
+    if btype in ("url", "alert"):
+        prompt = "🌐 Send the <b>URL</b> (e.g. <code>https://google.com</code>):" if btype == "url" else "💬 Send the <b>popup alert text</b>:"
+        sent = bot.send_message(call.message.chat.id, prompt)
+
+        def _save_simple(m, ctx):
+            b["target"] = m.text.strip()
+            _commit_button(uid, m.chat.id)
+
+        bot.ask(sent, [_save_simple])
+
+    elif btype == "submenu":
+        bot.edit_message_text(
+            _submenu_text(uid),
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=_submenu_kb(uid),
         )
 
-    def _get_btn_target(m, ctx):
-        target = m.text.strip()
-        is_url = target.startswith(("http://", "https://", "t.me/"))
-        pending_cmd[uid]["buttons"].append({
-            "text": ctx["btn_text"],
-            "target": target,
-            "is_url": is_url,
-        })
-        bot.send_message(
-            m.chat.id,
-            f"✅ Added button <b>{ctx['btn_text']}</b>!\n\n" + _cmd_options_text(uid),
+    elif btype == "input":
+        kb = ikb([
+            [("🔢 Step-by-Step (ID → Password)", "inp:step")],
+            [("⭐ Single-Line (id*pass)", "inp:star")],
+            [("✍️ Custom Fields (comma-separated)", "inp:custom")],
+        ])
+        bot.edit_message_text(
+            f"📝 <b>Input Style for <code>{b['text']}</code></b>\nChoose how the user enters data (forwarded to Admin):",
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=kb,
+        )
+
+
+@bot.click("inp:")
+def on_input_mode(call):
+    uid = call.from_user.id
+    if uid not in pending_btn or uid not in pending_cmd:
+        bot.answer_callback_query(call.id, "Session expired.", show_alert=True)
+        return
+
+    mode = call.data.split(":")[1]
+    b = pending_btn[uid]
+    bot.answer_callback_query(call.id)
+
+    if mode == "step":
+        b["input_mode"] = "step"
+        b["fields"] = ["ID", "Password"]
+        _commit_button(uid, call.message.chat.id)
+    elif mode == "star":
+        b["input_mode"] = "star"
+        b["fields"] = ["ID", "Password"]
+        _commit_button(uid, call.message.chat.id)
+    elif mode == "custom":
+        sent = bot.send_message(
+            call.message.chat.id,
+            "✍️ Send your <b>field names</b> separated by commas\n"
+            "(e.g. <code>Name, Roll Number, Phone</code>):",
+        )
+
+        def _get_fields(m, ctx):
+            fields = [x.strip() for x in m.text.split(",") if x.strip()]
+            b["input_mode"] = "step"
+            b["fields"] = fields or ["Details"]
+            _commit_button(uid, m.chat.id)
+
+        bot.ask(sent, [_get_fields])
+
+
+def _commit_button(uid: int, chat_id: int):
+    b = pending_btn[uid]
+    if b.get("in_submenu"):
+        sub_item = b.pop("_active_sub")
+        b["sub_buttons"].append(sub_item)
+        b["in_submenu"] = False
+        bot.send_message(chat_id, "✅ Sub-button added!\n\n" + _submenu_text(uid), reply_markup=_submenu_kb(uid))
+    else:
+        btn_obj = pending_btn.pop(uid)
+        pending_cmd[uid]["buttons"].append(btn_obj)
+        bot.send_message(chat_id, f"✅ Added button <b>{btn_obj['text']}</b>!\n\n" + _cmd_options_text(uid), reply_markup=_cmd_options_kb(uid))
+
+
+@bot.click("sub_btn:")
+def on_submenu_action(call):
+    uid = call.from_user.id
+    if uid not in pending_btn or uid not in pending_cmd:
+        bot.answer_callback_query(call.id, "Session expired.", show_alert=True)
+        return
+
+    act = call.data.split(":")[1]
+    b = pending_btn[uid]
+
+    if act == "cols":
+        cycle = {1: 2, 2: 3, 3: 1}
+        b["sub_cols"] = cycle.get(b.get("sub_cols", 2), 2)
+        bot.answer_callback_query(call.id)
+        bot.edit_message_text(
+            _submenu_text(uid),
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=_submenu_kb(uid),
+        )
+    elif act == "done":
+        btn_obj = pending_btn.pop(uid)
+        pending_cmd[uid]["buttons"].append(btn_obj)
+        bot.answer_callback_query(call.id, "Sub-menu saved!")
+        bot.edit_message_text(
+            f"✅ Added nested sub-menu <b>{btn_obj['text']}</b>!\n\n" + _cmd_options_text(uid),
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
             reply_markup=_cmd_options_kb(uid),
         )
+    elif act == "add":
+        bot.answer_callback_query(call.id)
+        sent = bot.send_message(call.message.chat.id, "➕ Send <b>Sub-Button Text</b>:")
 
-    bot.ask(sent, [_get_btn_text, _get_btn_target])
+        def _get_sub_text(m, ctx):
+            b["in_submenu"] = True
+            b["_active_sub"] = {"text": m.text.strip(), "type": "alert", "target": "", "input_mode": "step", "fields": ["ID", "Password"]}
+            kb = ikb([
+                [("🌐 URL Redirect", "sub_type:url"), ("💬 Popup Alert", "sub_type:alert")],
+                [("🔢 Step Form (ID → Pass)", "sub_type:step"), ("⭐ Single-Line (id*pass)", "sub_type:star")],
+            ])
+            bot.send_message(m.chat.id, f"Choose action for sub-button <b>{m.text.strip()}</b>:", reply_markup=kb)
+
+        bot.ask(sent, [_get_sub_text])
+
+
+@bot.click("sub_type:")
+def on_sub_type(call):
+    uid = call.from_user.id
+    if uid not in pending_btn or "_active_sub" not in pending_btn[uid]:
+        bot.answer_callback_query(call.id, "Session expired.", show_alert=True)
+        return
+    st = call.data.split(":")[1]
+    b = pending_btn[uid]
+    sub = b["_active_sub"]
+    bot.answer_callback_query(call.id)
+
+    if st in ("url", "alert"):
+        sub["type"] = st
+        prompt = "🌐 Send the <b>URL</b>:" if st == "url" else "💬 Send the <b>popup alert text</b>:"
+        sent = bot.send_message(call.message.chat.id, prompt)
+
+        def _save_sub(m, ctx):
+            sub["target"] = m.text.strip()
+            _commit_button(uid, m.chat.id)
+
+        bot.ask(sent, [_save_sub])
+    else:
+        sub["type"] = "input"
+        sub["input_mode"] = st
+        sub["fields"] = ["ID", "Password"]
+        _commit_button(uid, call.message.chat.id)
 
 
 @bot.click("cmd_opt:")
@@ -483,7 +672,10 @@ def on_cmd_option(call):
     opt = call.data.split(":")[1]
     c = pending_cmd[uid]
 
-    if opt == "protect":
+    if opt == "cols":
+        cycle = {1: 2, 2: 3, 3: 1}
+        c["cols"] = cycle.get(c.get("cols", 2), 2)
+    elif opt == "protect":
         c["protect"] = not c.get("protect", False)
     elif opt == "autodel":
         cycle = {0: 10, 10: 30, 30: 0}
@@ -495,6 +687,7 @@ def on_cmd_option(call):
         c["forward_admin"] = not c.get("forward_admin", False)
     elif opt == "cancel":
         pending_cmd.pop(uid, None)
+        pending_btn.pop(uid, None)
         bot.answer_callback_query(call.id, "Cancelled command.")
         bot.edit_message_text(
             _features_text(uid),
@@ -505,10 +698,11 @@ def on_cmd_option(call):
         return
     elif opt == "save":
         cmd_obj = pending_cmd.pop(uid)
+        pending_btn.pop(uid, None)
         drafts[uid]["custom_cmds"].append(cmd_obj)
         bot.answer_callback_query(call.id, f"Saved /{cmd_obj['cmd']}!")
         bot.edit_message_text(
-            f"✅ Saved <code>/{cmd_obj['cmd']}</code> ({len(cmd_obj['buttons'])} buttons | Role: <b>{cmd_obj['role']}</b>)\n\n"
+            f"✅ Saved <code>/{cmd_obj['cmd']}</code> ({len(cmd_obj['buttons'])} buttons | {cmd_obj.get('cols', 2)}/row | Role: <b>{cmd_obj['role']}</b>)\n\n"
             + _features_text(uid),
             chat_id=call.message.chat.id,
             message_id=call.message.message_id,
