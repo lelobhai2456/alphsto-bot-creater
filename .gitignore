@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.env
+*.session
+plans.json
+auth_users.json
+aio_auth_users.json
+pyro_auth_users.json
+github_repos/
