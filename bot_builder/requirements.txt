@@ -1,2 +1,3 @@
 git+https://github.com/lelobhai2456/fasttelebot.git
 python-dotenv>=1.0.0
+cython>=3.0.0

@@ -7,6 +7,7 @@ import io
 import re
 import zipfile
 from typing import Dict, Any, List
+from so_compiler import compile_to_so, make_build_so_script
 
 GITHUB_USER = "lelobhai2456"
 
@@ -65,6 +66,7 @@ FEATURES = {
     "stats": "📊 Bot Stats & Uptime (/stats)",
     "pdf_tools": "📄 PDF Tools (Watermark, Remove WM, Lock, Compress)",
     "pdf_vault": "📚 Channel PDF Vault & Search",
+    "compile_so": "🔐 Compile to .so Binary (Hide Source)",
     "mongo": "🍃 MongoDB Database (fastmon)",
 }
 
@@ -109,15 +111,26 @@ def _build_requirements(cfg: Dict[str, Any]) -> str:
 
 def _build_dockerfile(cfg: Dict[str, Any]) -> str:
     port_line = "EXPOSE 8080\n\n" if cfg.get("deploy_mode") == "web" else ""
+    has_so = "compile_so" in cfg.get("features", [])
+    apt_pkgs = "git gcc python3-dev" if has_so else "git"
+    so_step = (
+        "RUN if [ -f bot_core.py ]; then \\\n"
+        "      pip install --no-cache-dir cython && \\\n"
+        "      python build_so.py build_ext --inplace && \\\n"
+        "      rm -f bot_core.py bot_core.c build_so.py && \\\n"
+        "      rm -rf build; \\\n"
+        "    fi\n\n"
+    ) if has_so else ""
     return (
         "FROM python:3.12-slim\n\n"
         "WORKDIR /app\n\n"
         "# git is required to install fast* packages from GitHub\n"
-        "RUN apt-get update && apt-get install -y --no-install-recommends git \\\n"
+        f"RUN apt-get update && apt-get install -y --no-install-recommends {apt_pkgs} \\\n"
         "    && rm -rf /var/lib/apt/lists/*\n\n"
         "COPY requirements.txt .\n"
         "RUN pip install --no-cache-dir -r requirements.txt\n\n"
         "COPY . .\n\n"
+        f"{so_step}"
         f"{port_line}"
         'CMD ["python", "main.py"]\n'
     )
@@ -154,13 +167,20 @@ def _build_render_yaml(cfg: Dict[str, Any]) -> str:
 
     health = "    healthCheckPath: /health\n" if service_type == "web" else ""
 
+    has_so = "compile_so" in feats
+    build_cmd = (
+        "pip install -r requirements.txt && if [ -f bot_core.py ]; then pip install cython && python build_so.py build_ext --inplace && rm -f bot_core.py bot_core.c build_so.py; fi"
+        if has_so
+        else "pip install -r requirements.txt"
+    )
+
     return (
         "services:\n"
         f"  - type: {service_type}\n"
         f"    name: {name}\n"
         "    env: python\n"
         "    plan: free\n"
-        "    buildCommand: pip install -r requirements.txt\n"
+        f"    buildCommand: {build_cmd}\n"
         "    startCommand: python main.py\n"
         f"{health}"
         "    envVars:\n"
@@ -654,7 +674,7 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
 
     lines += [
         "",
-        'if __name__ == "__main__":',
+        "def start_bot():",
         '    print("🚀 Bot is starting...")',
     ]
     if is_web:
@@ -665,6 +685,9 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
         "    except Exception:",
         "        pass",
         "    bot.infinity_polling()",
+        "",
+        'if __name__ == "__main__":',
+        "    start_bot()",
     ]
     return "\n".join(lines) + "\n"
 
@@ -1094,12 +1117,17 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
 
     lines += [
         "",
-        'if __name__ == "__main__":',
+        "def start_bot():",
         '    print("🚀 Bot is starting...")',
     ]
     if is_web:
         lines.append("    start_web_server()")
-    lines.append("    bot.run()")
+    lines += [
+        "    bot.run()",
+        "",
+        'if __name__ == "__main__":',
+        "    start_bot()",
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -1111,15 +1139,14 @@ def generate_bot_zip(cfg: Dict[str, Any]) -> io.BytesIO:
     project_name = sanitize_name(cfg.get("bot_name", "my_telegram_bot"))
 
     if fw == "telebot":
-        main_py = _build_telebot_main(cfg)
+        bot_code = _build_telebot_main(cfg)
     elif fw == "pyrogram":
-        main_py = _build_async_main(cfg, is_pyro=True)
+        bot_code = _build_async_main(cfg, is_pyro=True)
     else:
-        main_py = _build_async_main(cfg, is_pyro=False)
+        bot_code = _build_async_main(cfg, is_pyro=False)
 
     env_content = _build_env(cfg)
     files = {
-        f"{project_name}/main.py": main_py,
         f"{project_name}/requirements.txt": _build_requirements(cfg),
         f"{project_name}/Dockerfile": _build_dockerfile(cfg),
         f"{project_name}/docker-compose.yml": _build_compose(cfg),
@@ -1130,6 +1157,22 @@ def generate_bot_zip(cfg: Dict[str, Any]) -> io.BytesIO:
         f"{project_name}/.env.example": env_content,
         f"{project_name}/README.md": _build_readme(cfg),
     }
+
+    if "compile_so" in cfg.get("features", []):
+        files[f"{project_name}/main.py"] = (
+            "import bot_core\n\n"
+            'if __name__ == "__main__":\n'
+            "    bot_core.start_bot()\n"
+        )
+        compiled = compile_to_so(bot_code, "bot_core")
+        if compiled:
+            so_name, so_bytes = compiled
+            files[f"{project_name}/{so_name}"] = so_bytes
+        else:
+            files[f"{project_name}/bot_core.py"] = bot_code
+            files[f"{project_name}/build_so.py"] = make_build_so_script("bot_core")
+    else:
+        files[f"{project_name}/main.py"] = bot_code
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
