@@ -11,8 +11,8 @@ from fasttg import FastBot, ikb, menu
 from plans import PlanManager
 from generator import FRAMEWORKS, DEPLOY_MODES, FEATURES, generate_bot_zip, sanitize_name
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-ADMIN_IDS = [int(x.strip()) for x in os.getenv("ADMIN_IDS", "123456789").split(",") if x.strip()]
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8648651256:AAFzJDOZzr564bMB3zmnSAZVdJWLRnd27z0")
+ADMIN_IDS = [int(x.strip()) for x in os.getenv("ADMIN_IDS", "2102848220").split(",") if x.strip()]
 
 bot = FastBot(token=BOT_TOKEN, admin_ids=ADMIN_IDS)
 plans = PlanManager(file_path=os.path.join(os.path.dirname(__file__), "plans.json"))
@@ -372,7 +372,35 @@ def on_toggle_feature(call):
     bot.answer_callback_query(call.id)
 
 
-# --- Custom Command Adder (with Admin-Only & Forward-to-Admin options) ---
+# --- Custom Command Adder (with Inline Buttons, Protect, Auto-Delete, Role & Forward) ---
+def _cmd_options_kb(uid: int):
+    c = pending_cmd[uid]
+    btn_count = len(c.get("buttons", []))
+    prot = "ON 🛡️" if c.get("protect") else "OFF"
+    autodel = f"{c['auto_delete']}s ⏳" if c.get("auto_delete", 0) > 0 else "OFF"
+    role_map = {"all": "🌍 Everyone", "auth": "✅ Auth Only", "admin": "👑 Admin Only"}
+    role_lbl = role_map.get(c.get("role", "all"), "🌍 Everyone")
+    fwd = "ON 📩" if c.get("forward_admin") else "OFF"
+
+    return ikb([
+        [(f"🔘 Add Inline Button ({btn_count} added)", "cmd_ikb:add")],
+        [(f"🛡️ Protect Content: {prot}", "cmd_opt:protect"), (f"⏳ Auto-Delete: {autodel}", "cmd_opt:autodel")],
+        [(f"🔐 Access: {role_lbl}", "cmd_opt:role"), (f"📩 Fwd Admin: {fwd}", "cmd_opt:fwd")],
+        [("❌ Cancel", "cmd_opt:cancel"), ("✅ Save Command", "cmd_opt:save")],
+    ])
+
+
+def _cmd_options_text(uid: int) -> str:
+    c = pending_cmd[uid]
+    btns = ", ".join(b["text"] for b in c.get("buttons", [])) or "None"
+    return (
+        f"⚙️ <b>Configure Command <code>/{c['cmd']}</code></b>\n"
+        f"• <b>Reply:</b> {c['reply'][:80]}\n"
+        f"• <b>Inline Buttons:</b> {btns}\n\n"
+        f"Tap options below to add inline buttons, protect content, auto-delete, restrict to Admins, or forward to Admin:"
+    )
+
+
 @bot.click("step:custom_cmd")
 def on_add_custom_cmd(call):
     uid = call.from_user.id
@@ -390,62 +418,110 @@ def on_add_custom_cmd(call):
         bot.send_message(m.chat.id, f"Now send the reply text for <code>/{ctx['cmd']}</code>:")
 
     def _get_cmd_reply(m, ctx):
-        pending_cmd[uid] = {"cmd": ctx["cmd"], "reply": m.text, "role": "all", "forward_admin": False}
-        kb = ikb([
-            [("🌍 Everyone", "cmd_role:all")],
-            [("✅ Authorized Users Only", "cmd_role:auth")],
-            [("👑 Admins Only", "cmd_role:admin")],
-        ])
+        pending_cmd[uid] = {
+            "cmd": ctx["cmd"],
+            "reply": m.text,
+            "buttons": [],
+            "protect": False,
+            "auto_delete": 0,
+            "role": "all",
+            "forward_admin": False,
+        }
         bot.send_message(
             m.chat.id,
-            f"🔐 Who should be allowed to use <code>/{ctx['cmd']}</code>?",
-            reply_markup=kb,
+            _cmd_options_text(uid),
+            reply_markup=_cmd_options_kb(uid),
         )
 
     bot.ask(sent, [_get_cmd_name, _get_cmd_reply])
 
 
-@bot.click("cmd_role:")
-def on_cmd_role(call):
+@bot.click("cmd_ikb:add")
+def on_cmd_add_btn(call):
     uid = call.from_user.id
     if uid not in pending_cmd:
         bot.answer_callback_query(call.id, "Session expired.", show_alert=True)
         return
-    role = call.data.split(":")[1]
-    pending_cmd[uid]["role"] = role
-    cmd_name = pending_cmd[uid]["cmd"]
-
-    kb = ikb([
-        [("✅ Yes, Forward to Admin", "cmd_fwd:yes"), ("❌ No", "cmd_fwd:no")]
-    ])
-    bot.edit_message_text(
-        f"📩 When a user sends <code>/{cmd_name}</code>, should the bot also <b>forward their message to Admin</b>?",
-        chat_id=call.message.chat.id,
-        message_id=call.message.message_id,
-        reply_markup=kb,
-    )
     bot.answer_callback_query(call.id)
+    sent = bot.send_message(
+        call.message.chat.id,
+        "🔘 <b>New Inline Button</b>\nSend the <b>Button Text</b> (e.g. <code>Open Website 🌐</code>):",
+    )
+
+    def _get_btn_text(m, ctx):
+        ctx["btn_text"] = m.text.strip()
+        bot.send_message(
+            m.chat.id,
+            f"Now send the <b>URL</b> (e.g. <code>https://google.com</code>) for a redirect button,\n"
+            f"OR send a <b>reply message</b> (e.g. <code>Thanks for clicking!</code>) for a callback button:",
+        )
+
+    def _get_btn_target(m, ctx):
+        target = m.text.strip()
+        is_url = target.startswith(("http://", "https://", "t.me/"))
+        pending_cmd[uid]["buttons"].append({
+            "text": ctx["btn_text"],
+            "target": target,
+            "is_url": is_url,
+        })
+        bot.send_message(
+            m.chat.id,
+            f"✅ Added button <b>{ctx['btn_text']}</b>!\n\n" + _cmd_options_text(uid),
+            reply_markup=_cmd_options_kb(uid),
+        )
+
+    bot.ask(sent, [_get_btn_text, _get_btn_target])
 
 
-@bot.click("cmd_fwd:")
-def on_cmd_fwd(call):
+@bot.click("cmd_opt:")
+def on_cmd_option(call):
     uid = call.from_user.id
     if uid not in pending_cmd or uid not in drafts:
         bot.answer_callback_query(call.id, "Session expired.", show_alert=True)
         return
 
-    fwd = call.data.split(":")[1] == "yes"
-    cmd_obj = pending_cmd.pop(uid)
-    cmd_obj["forward_admin"] = fwd
-    drafts[uid]["custom_cmds"].append(cmd_obj)
+    opt = call.data.split(":")[1]
+    c = pending_cmd[uid]
 
-    bot.answer_callback_query(call.id, f"Added /{cmd_obj['cmd']}!")
+    if opt == "protect":
+        c["protect"] = not c.get("protect", False)
+    elif opt == "autodel":
+        cycle = {0: 10, 10: 30, 30: 0}
+        c["auto_delete"] = cycle.get(c.get("auto_delete", 0), 0)
+    elif opt == "role":
+        cycle = {"all": "auth", "auth": "admin", "admin": "all"}
+        c["role"] = cycle.get(c.get("role", "all"), "all")
+    elif opt == "fwd":
+        c["forward_admin"] = not c.get("forward_admin", False)
+    elif opt == "cancel":
+        pending_cmd.pop(uid, None)
+        bot.answer_callback_query(call.id, "Cancelled command.")
+        bot.edit_message_text(
+            _features_text(uid),
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=_features_keyboard(uid),
+        )
+        return
+    elif opt == "save":
+        cmd_obj = pending_cmd.pop(uid)
+        drafts[uid]["custom_cmds"].append(cmd_obj)
+        bot.answer_callback_query(call.id, f"Saved /{cmd_obj['cmd']}!")
+        bot.edit_message_text(
+            f"✅ Saved <code>/{cmd_obj['cmd']}</code> ({len(cmd_obj['buttons'])} buttons | Role: <b>{cmd_obj['role']}</b>)\n\n"
+            + _features_text(uid),
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=_features_keyboard(uid),
+        )
+        return
+
+    bot.answer_callback_query(call.id)
     bot.edit_message_text(
-        f"✅ Added <code>/{cmd_obj['cmd']}</code> (Role: <b>{cmd_obj['role']}</b> | Forward to Admin: <b>{'Yes' if fwd else 'No'}</b>)\n\n"
-        + _features_text(uid),
+        _cmd_options_text(uid),
         chat_id=call.message.chat.id,
         message_id=call.message.message_id,
-        reply_markup=_features_keyboard(uid),
+        reply_markup=_cmd_options_kb(uid),
     )
 
 

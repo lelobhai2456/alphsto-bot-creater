@@ -659,18 +659,50 @@ def _build_telebot_main(cfg: Dict[str, Any]) -> str:
 
     for c in custom_cmds:
         cname = c["cmd"].lstrip("/")
+        safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", cname)
         creply = c["reply"].replace('"', '\\"')
         role = c.get("role", "all")
         fwd = c.get("forward_admin", False)
+        btns = c.get("buttons", [])
+        prot = c.get("protect", False)
+        autodel = c.get("auto_delete", 0)
+
         lines += ["", f'@bot.cmd("{cname}", doc="Custom command")']
         if role == "admin":
             lines.append('@bot.admin(error="⛔ Admin only command.")')
         elif role == "auth":
             lines.append('@bot.auth(error="🔒 Authorized users only.")')
-        lines.append(f"def custom_{re.sub(r'[^a-zA-Z0-9_]', '_', cname)}(msg):")
+        lines.append(f"def custom_{safe_name}(msg):")
         if fwd:
             lines.append(f'    bot.to_admin(msg, note="User triggered /{cname}")')
-        lines.append(f'    bot.send_message(msg.chat.id, "{creply}")')
+
+        if btns:
+            row_items = []
+            for idx, b in enumerate(btns):
+                btext = b["text"].replace('"', '\\"')
+                btarget = b["target"].replace('"', '\\"') if b.get("is_url") else f"cc_{safe_name}_{idx}"
+                row_items.append(f'[("{btext}", "{btarget}")]')
+            lines.append(f"    kb = ikb([{', '.join(row_items)}])")
+        else:
+            lines.append("    kb = None")
+
+        if autodel > 0:
+            lines.append(f'    bot.send_temp(msg.chat.id, "{creply}", sec={autodel}, menu=kb)')
+        elif prot:
+            lines.append(f'    bot.send_safe(msg.chat.id, "{creply}", menu=kb)')
+        else:
+            lines.append(f'    bot.send_message(msg.chat.id, "{creply}", reply_markup=kb)')
+
+        for idx, b in enumerate(btns):
+            if not b.get("is_url"):
+                cb_id = f"cc_{safe_name}_{idx}"
+                cb_reply = b["target"].replace('"', '\\"')
+                lines += [
+                    "",
+                    f'@bot.click("{cb_id}")',
+                    f"def on_{cb_id}(call):",
+                    f'    bot.answer_callback_query(call.id, "{cb_reply[:180]}", show_alert=True)',
+                ]
 
     lines += [
         "",
@@ -1102,18 +1134,50 @@ def _build_async_main(cfg: Dict[str, Any], is_pyro: bool) -> str:
 
     for c in custom_cmds:
         cname = c["cmd"].lstrip("/")
+        safe_name = re.sub(r"[^a-zA-Z0-9_]", "_", cname)
         creply = c["reply"].replace('"', '\\"')
         role = c.get("role", "all")
         fwd = c.get("forward_admin", False)
+        btns = c.get("buttons", [])
+        prot = c.get("protect", False)
+        autodel = c.get("auto_delete", 0)
+
         lines += ["", f'@bot.cmd("{cname}", doc="Custom command")']
         if role == "admin":
             lines.append('@bot.admin(error="⛔ Admin only command.")')
         elif role == "auth":
             lines.append('@bot.auth(error="🔒 Authorized users only.")')
-        lines.append(f"async def custom_{re.sub(r'[^a-zA-Z0-9_]', '_', cname)}({arg_sig}):")
+        lines.append(f"async def custom_{safe_name}({arg_sig}):")
         if fwd:
             lines.append(f'    await bot.to_admin(msg, note="User triggered /{cname}")')
-        lines.append(f'    {reply_fn}("{creply}")')
+
+        if btns:
+            row_items = []
+            for idx, b in enumerate(btns):
+                btext = b["text"].replace('"', '\\"')
+                btarget = b["target"].replace('"', '\\"') if b.get("is_url") else f"cc_{safe_name}_{idx}"
+                row_items.append(f'[("{btext}", "{btarget}")]')
+            lines.append(f"    kb = ikb([{', '.join(row_items)}])")
+        else:
+            lines.append("    kb = None")
+
+        if autodel > 0:
+            lines.append(f'    await bot.send_temp(msg.chat.id, "{creply}", sec={autodel}, menu=kb)')
+        elif prot:
+            lines.append(f'    await bot.send_safe(msg.chat.id, "{creply}", menu=kb)')
+        else:
+            lines.append(f'    {reply_fn}("{creply}", reply_markup=kb)')
+
+        for idx, b in enumerate(btns):
+            if not b.get("is_url"):
+                cb_id = f"cc_{safe_name}_{idx}"
+                cb_reply = b["target"].replace('"', '\\"')
+                lines += [
+                    "",
+                    f'@bot.click("{cb_id}")',
+                    f"async def on_{cb_id}({call_sig}):",
+                    f'    await call.answer("{cb_reply[:180]}", show_alert=True)',
+                ]
 
     lines += [
         "",
